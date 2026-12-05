@@ -6,7 +6,15 @@ Install the packages in [requirements.txt](../../requirements.txt) from the repo
 
 I fixed a printed ArUco marker (ID 0, `DICT_4X4_50`) to a wall and took 11 photos, moving the camera 3 inches between exposures. The first photo is frame 0. The ten steps cover **30 inches (76.2 cm)** along the measured path, exceeding the 30 cm requirement. The [capture notes](calibration_images/README.md) describe the image folders.
 
+To repeat the capture, generate and print marker 0 from the first notebook cell. Keep the white margin around the marker and mount it flat. Mark a straight 30-inch path at 3-inch intervals with a tape measure. Use the same point on the camera or its mount to line up each shot, and keep the marker fully visible. Take one photo at each mark, starting at zero, then sort the files by capture time. The recorded spacing is treated as displacement from frame 0 under the assumption that the camera moved along a straight line in the same direction.
+
+For calibration, photograph the 9 × 6 inner-corner checkerboard from different positions and angles. Use the same camera, lens, zoom, and image resolution for the calibration and motion photos. Run all notebook cells in order. If you measure the printed black square, enter its side length in inches as `marker_side_in`, excluding the white margin. The reported run estimated the size from the early frames because the physical measurement was unavailable. See the [OpenCV ArUco detection tutorial](https://docs.opencv.org/4.x/d5/dae/tutorial_aruco_detection.html) for marker generation and corner order.
+
 OpenCV found the 9 × 6 checkerboard in 54 of 59 calibration photos. At 2992 × 2992 pixels, the calibration RMS reprojection error was **1.89 pixels**. The marker was detected in all 11 motion photos. The [notebook](hw4.ipynb) draws its outline and axes on the first motion photo. The marker frame starts at the center of the black square, with x right, y up, and z out of the wall.
+
+![Frame 0 with the detected ArUco outline and coordinate axes](results/marker-frame-0.webp)
+
+Frame 0 (`20261124_125055.jpg`) defines the reference camera pose. The crop shows the detected outline and projected axes in that photo.
 
 ## Estimate and compare motion
 
@@ -14,22 +22,25 @@ The four marker corners and the camera calibration give a pose for each photo. I
 
 The printed marker side was unknown. I estimated it from frames 1–4 by fitting the distances to the recorded spacing, which gave **3.554 inches**. I used frames 5–10 to check that scale.
 
-| Frame | Photo | Expected (in) | Estimated (in) | Error (in) | Use |
-| ---: | --- | ---: | ---: | ---: | --- |
-| 0 | `20261124_125055.jpg` | 0 | 0.00 | 0.00 | Origin |
-| 1 | `20261124_125114.jpg` | 3 | 2.30 | −0.70 | Scale fit |
-| 2 | `20261124_125137.jpg` | 6 | 5.52 | −0.48 | Scale fit |
-| 3 | `20261124_125157.jpg` | 9 | 8.91 | −0.09 | Scale fit |
-| 4 | `20261124_125216.jpg` | 12 | 12.41 | +0.41 | Scale fit |
-| 5 | `20261124_125232.jpg` | 15 | 19.05 | +4.05 | Comparison |
-| 6 | `20261124_125242.jpg` | 18 | 23.02 | +5.02 | Comparison |
-| 7 | `20261124_125251.jpg` | 21 | 25.88 | +4.88 | Comparison |
-| 8 | `20261124_125300.jpg` | 24 | 29.36 | +5.36 | Comparison |
-| 9 | `20261124_125311.jpg` | 27 | 31.00 | +4.00 | Comparison |
-| 10 | `20261124_125323.jpg` | 30 | 33.36 | +3.36 | Comparison |
+| Frame | Photo | Translation x, y, z (in) | Expected (in) | Estimated (in) | Error (in) | Use |
+| ---: | --- | --- | ---: | ---: | ---: | --- |
+| 0 | `20261124_125055.jpg` | (0.00, 0.00, 0.00) | 0 | 0.00 | 0.00 | Origin |
+| 1 | `20261124_125114.jpg` | (2.18, -0.75, -0.02) | 3 | 2.30 | −0.70 | Scale fit |
+| 2 | `20261124_125137.jpg` | (5.45, -0.83, -0.22) | 6 | 5.52 | −0.48 | Scale fit |
+| 3 | `20261124_125157.jpg` | (8.72, -1.75, -0.53) | 9 | 8.91 | −0.09 | Scale fit |
+| 4 | `20261124_125216.jpg` | (11.96, -3.22, -0.77) | 12 | 12.41 | +0.41 | Scale fit |
+| 5 | `20261124_125232.jpg` | (18.89, -2.40, -0.38) | 15 | 19.05 | +4.05 | Comparison |
+| 6 | `20261124_125242.jpg` | (22.89, -2.38, -0.08) | 18 | 23.02 | +5.02 | Comparison |
+| 7 | `20261124_125251.jpg` | (25.85, -1.34, 0.31) | 21 | 25.88 | +4.88 | Comparison |
+| 8 | `20261124_125300.jpg` | (29.32, -1.37, 0.64) | 24 | 29.36 | +5.36 | Comparison |
+| 9 | `20261124_125311.jpg` | (31.00, -0.32, 0.46) | 27 | 31.00 | +4.00 | Comparison |
+| 10 | `20261124_125323.jpg` | (33.33, -1.38, 0.45) | 30 | 33.36 | +3.36 | Comparison |
 
-The final estimate was **33.36 inches (84.7 cm)**, about **11%** above the recorded 30 inches. All six comparison frames were overestimated, with a mean absolute error of **4.45 inches (11.3 cm)**. Measuring the black square directly would give an independent scale for checking all ten steps.
+![Recorded spacing and estimated displacement across frames 0 through 10](results/displacement-comparison.webp)
 
+The estimated distance increased in capture order, with most of the motion along positive x. For example, in frame 10 the camera was estimated to be 33.33 inches right, 1.38 inches up, and 0.45 inches forward relative to frame 0. The length of that displacement is 33.36 inches.
+
+The final estimate was **33.36 inches (84.7 cm)**, about **11%** above the recorded 30 inches. All six comparison frames were overestimated, with a mean absolute error of **4.45 inches (11.3 cm)**. The comparison shows how well the estimated motion follows the recorded spacing. It does not quantify the uncertainty of the pose itself. Measuring the black square directly would give an independent scale for checking all ten steps.
 
 ## Equations used in the pipeline
 
