@@ -4,7 +4,7 @@
 
 Install the packages in [requirements.txt](../../requirements.txt) from the repository root. Run [hw4.ipynb](hw4.ipynb) from `homeworks/homework_4`, with the original photos in `calibration_images/cal_caps/` and `calibration_images/aruco_caps/`. The notebook uses [calibrate_camera.py](utils/calibrate_camera.py), [aruco_marker.py](utils/aruco_marker.py), [find_camera_motion.py](utils/find_camera_motion.py), and [motion_comparison.py](utils/motion_comparison.py).
 
-I fixed a printed ArUco marker (ID 0, `DICT_4X4_50`) to a wall and took 11 photos, moving the camera 3 inches between exposures. The first photo is frame 0. The ten steps cover **30 inches (76.2 cm)** along the measured path, exceeding the 30 cm requirement. The [capture notes](calibration_images/README.md) describe the image folders.
+I taped a printed ArUco marker (ID 0, `DICT_4X4_50`) to a wall and took 11 photos, moving the camera 3 inches between pictures. The first photo is frame 0. The ten steps cover **30 inches (76.2 cm)** along the measured path, exceeding the 30 cm requirement. The [capture notes](calibration_images/README.md) describe the image folders.
 
 To repeat the capture, generate and print marker 0 from the first notebook cell. Keep the white margin around the marker and mount it flat. Mark a straight 30-inch path at 3-inch intervals with a tape measure. Use the same point on the camera or its mount to line up each shot, and keep the marker fully visible. Take one photo at each mark, starting at zero, then sort the files by capture time. The recorded spacing is treated as displacement from frame 0 under the assumption that the camera moved along a straight line in the same direction.
 

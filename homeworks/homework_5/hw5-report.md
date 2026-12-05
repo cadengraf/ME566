@@ -11,11 +11,21 @@ I used five handheld clips of stationary objects. Each scan used the checkerboar
 
 Install the packages in [requirements.txt](../../requirements.txt) from the repository root. Keep the calibration and object clips in their original subfolders under `data/`. Run [hw5.ipynb](hw5.ipynb) from `homeworks/homework_5`. The notebook writes the figures and point clouds to `results/`. The measurements below describe the supplied exports. The workflow uses [video_calibration.py](utils/video_calibration.py), [scene_tracks.py](utils/scene_tracks.py), [scan_workflow.py](utils/scan_workflow.py), [reconstruction.py](utils/reconstruction.py), and [scan_outputs.py](utils/scan_outputs.py).
 
+To record a new scan, leave the object still and walk the camera around it. Keep the object in the frame and move smoothly so textured areas remain visible across successive frames. Record a separate checkerboard clip with the same lens, zoom, resolution, and orientation. For the supplied footage, place `CameraCalIPhone.mp4` and its three object clips in `data/ObjectsCameraCal/`, and place `cal.mp4_fixed.mp4` and its two object clips in `data/jordans_phone_vids/`. For new footage, register the calibration filename and draw object outlines on several frames in [scan_inputs.py](utils/scan_inputs.py). Outline vertices are stored as percentages of the frame width and height, and frame indices start at zero.
+
 ## Track features and reconstruct two views
 
 I detected Shi–Tomasi corners and tracked them with pyramidal Lucas–Kanade optical flow. I dropped tracks with large patch errors or a backward tracking error of at least 0.8 pixels. Object outlines helped identify which tracks belong in the exported object clouds. Background points also helped estimate camera motion.
 
-The notebook tested pairs 18, 30, 48, or 72 frames apart. It ranked usable pairs by the number of accepted object points times their median triangulation angle, capped at 10°. The selected frame numbers start at zero.
+Three of the labeled RC truck features are shown below. Each row follows one point ID through four frames, including two frames between the selected views. The positions are `(x, y)` pixels measured from the upper-left corner of the processed frame.
+
+| Track ID | Frame 288 | Frame 294 | Frame 300 | Frame 306 |
+| ---: | --- | --- | --- | --- |
+| 615 | (319.3, 243.1) | (313.4, 248.7) | (308.1, 250.5) | (310.2, 252.6) |
+| 863 | (212.2, 394.8) | (198.5, 392.9) | (185.9, 386.7) | (182.9, 380.0) |
+| 1272 | (431.4, 483.2) | (401.4, 488.8) | (371.0, 489.5) | (348.8, 487.3) |
+
+The notebook tested pairs 18, 30, 48, or 72 frames apart, taking candidate start frames at 24-frame intervals in these clips. It required positive depth, no more than 2 pixels of reprojection error in either view, and at least 1.5° of triangulation angle for each accepted point. It ranked candidate pairs by the number of accepted object points times their median triangulation angle, with the angle contribution capped at 10°. The selected frame numbers start at zero.
 
 | Scan | Seed frames | Shared tracks | Object points | Median object triangulation angle |
 | --- | ---: | ---: | ---: | ---: |
@@ -24,6 +34,8 @@ The notebook tested pairs 18, 30, 48, or 72 frames apart. It ranked usable pairs
 | `coke.mp4` | 432, 450 | 414 | 254 | 31.1° |
 | `additional_scan.mp4` | 1200, 1218 | 330 | 305 | 9.8° |
 | `car_scan.mp4` | 288, 306 | 526 | 378 | 9.9° |
+
+For example, RC truck frames 288 and 306 share 526 tracks. Of those, 378 were accepted as reconstructed object points, with a median angle of 9.9°. The pair keeps many of the same features visible while changing the angle enough to estimate depth. The upper panels of the [RC truck comparison](results/car_scan-comparison.svg) label the same track IDs in both views.
 
 OpenCV estimated the essential matrix with RANSAC and chose a relative pose with points in front of both cameras. I triangulated from the resulting pair of camera poses. The seed camera baseline is one unit, so the coordinates have arbitrary scale.
 
@@ -35,13 +47,13 @@ With the camera poses fixed, I added and refined points by stacking the linear t
 
 | Scan | Decoded frames | Registered keyframes | Local maps | Keyframes in map 0 | Object points in map 0 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `Object1.mp4` | 864 | 148/148 | 3 | 78 | 140 |
-| `Object2.mp4` | 892 | 153/153 | 4 | 83 | 191 |
-| `coke.mp4` | 559 | 99/99 | 7 | 15 | 431 |
-| `additional_scan.mp4` | 1280 | 216/217 | 5 | 82 | 408 |
-| `car_scan.mp4` | 1798 | 303/305 | 8 | 30 | 409 |
+| `Object1.mp4` | 864 | 148/148 | 4 | 35 | 88 |
+| `Object2.mp4` | 892 | 153/153 | 4 | 112 | 220 |
+| `coke.mp4` | 559 | 99/99 | 6 | 12 | 432 |
+| `additional_scan.mp4` | 1280 | 217/217 | 6 | 34 | 407 |
+| `car_scan.mp4` | 1798 | 303/305 | 8 | 32 | 416 |
 
-When registration stalled, the pipeline started another local map. Each map has its own origin and scale. Map 0 uses the same coordinate system as the two-view reconstruction.
+When registration stalled, the pipeline tried another seed pair and started a separate local map. Each map has its own origin and scale. The coverage counts describe all local maps across the clip. The comparison uses map 0 because it shares the coordinate system and scale of the two-view reconstruction. For example, the truck has 303 registered keyframes across 8 maps, with 32 of those keyframes in map 0.
 
 ## Compare the results
 
@@ -49,15 +61,15 @@ For each object point shared by the two-view cloud and map 0, I projected both e
 
 | Scan | Common object points | Two-view error | Multi-view error | Median 3D shift (seed baselines) |
 | --- | ---: | ---: | ---: | ---: |
-| `Object1.mp4` | 47 | 8.97 px | 7.71 px | 0.127 |
-| `Object2.mp4` | 99 | 4.13 px | 2.85 px | 0.098 |
-| `coke.mp4` | 236 | 4.26 px | 3.54 px | 0.011 |
-| `additional_scan.mp4` | 295 | 1.16 px | 0.86 px | 0.019 |
-| `car_scan.mp4` | 338 | 1.99 px | 1.56 px | 0.023 |
+| `Object1.mp4` | 47 | 8.89 px | 7.71 px | 0.121 |
+| `Object2.mp4` | 96 | 3.56 px | 2.66 px | 0.085 |
+| `coke.mp4` | 246 | 3.16 px | 2.67 px | 0.007 |
+| `additional_scan.mp4` | 294 | 1.16 px | 0.88 px | 0.019 |
+| `car_scan.mp4` | 328 | 2.06 px | 1.62 px | 0.024 |
 
-Map 0 contained more object points than the two-view cloud for each scan, and the median error fell in every comparison. The cabinet had the lowest multi-view error at **0.86 pixels**. The spray can still had **7.71 pixels** of error, and only 47 of its 82 two-view points were shared with map 0.
+The table compares only points that appear in both versions. Some points from the original pair drop out as they are checked against more views. New points also enter map 0 when additional frames supply enough observations to estimate their depth.
 
-The clouds are sparse. More points appear on labels, corners, and textured surfaces where tracks are easier to follow. Smooth surfaces, reflections, and changing viewpoints leave gaps or break tracks.
+The clouds are sparse. More points appear on labels, corners, and textured surfaces where tracks are easier to follow. Smooth surfaces, reflections, and changing viewpoints leave gaps or break tracks. The additional views let me triangulate tracks that were missing from the seed pair and refine some of the original points. On the truck, map 0 has 416 object points compared with 378 in the seed cloud. For the 328 shared points, median error was 2.06 pixels for the two-view estimate and 1.62 pixels for the video estimate. Their median position change was 0.024 seed baselines. These errors measure agreement with the tracked images and do not provide 3D uncertainty intervals.
 
 ## Result files
 
@@ -90,7 +102,13 @@ $$
 \|\hat p_k-p_k\|_2<0.8\ \text{pixels},
 $$
 
-where $p_k$ is its starting location. A tracked point is counted as an object feature if at least 75% of its votes from outlined frames place it inside the outline.
+where $p_k$ is its starting location. Lucas–Kanade estimates the patch shift $\delta$ by locally minimizing the sum of squared brightness differences
+
+$$
+\sum_{q\in B}\bigl(I_{k+1}(q+\delta)-I_k(q)\bigr)^2,
+$$
+
+where $B$ is the patch around the tracked location. The image pyramid estimates the shift on smaller images first and refines it at higher resolutions. A tracked point is counted as an object feature if at least 75% of its votes from outlined frames place it inside the outline.
 
 I follow small patches of texture from one frame to the next. To check a track, I follow it backward and see whether it returns to almost the same spot. The hand-drawn outlines help me choose which tracked points to show in the object cloud.
 
@@ -108,7 +126,7 @@ A point seen in two frames gives me two lines of sight. Once I know how the came
 
 ### Register more views and triangulate points
 
-For a known 3D point $X$, PnP estimates the pose $R_i,t_i$ of a new camera by bringing the predicted normalized point $\pi(R_iX+t_i)$ close to the observed one, with $\pi(x,y,z)=(x/z,y/z)$. RANSAC selects the inliers, then the pose is refined using them.
+For a known 3D point $X$, PnP estimates the pose $R_i,t_i$ of a new camera by bringing the predicted normalized point $\pi(R_iX+t_i)$ close to the observed one, with $\pi(x,y,z)=(x/z,y/z)$. RANSAC selects the inliers, then the pose is refined by minimizing $\sum_j\|\pi(R_iX_j+t_i)-\mathbf x_{ij}\|_2^2$ over those inliers, where $\mathbf x_{ij}$ is the normalized observation of point $j$ in frame $i$.
 
 With the poses fixed, write $P_i=[R_i\mid t_i]$ and let $(u_i,v_i)$ be a normalized observation. To estimate a point $X_h$ in homogeneous coordinates, each view contributes
 
@@ -123,7 +141,14 @@ The first reconstruction gives me landmarks I can look for in later frames. Seei
 
 ### Compare both reconstructions
 
-For a shared point $X$ and its common set of observations $V$, let $e_i(X)$ be the distance in pixels between the projected point and the recorded feature in frame $i$. The point's mean error is
+For a shared point $X$, let $V$ be the registered frames where both estimates have positive depth and finite error. The distance from its predicted location to the tracked feature in ideal, undistorted pixels is
+
+$$
+e_i(X)=\left\|\operatorname{diag}(f_x,f_y)
+   \left[\pi(R_iX+t_i)-\mathbf x_i\right]\right\|_2.
+$$
+
+The focal lengths $f_x$ and $f_y$ convert horizontal and vertical differences back to pixels. The point's mean error is
 
 $$
 \bar e(X)=\frac{1}{|V|}\sum_{i\in V}e_i(X).
