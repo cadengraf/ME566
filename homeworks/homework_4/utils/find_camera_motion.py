@@ -1,9 +1,13 @@
-import cv2
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
+"""Estimate camera motion relative to a stationary marker."""
+
 import time
 from pathlib import Path
+
+import cv2
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
 
 class CameraMotion:
     def __init__(self, camera_matrix, dist_coeffs):
@@ -22,12 +26,12 @@ class CameraMotion:
         - rvec, tvec: Transform object coordinates into camera coordinates:
           X_camera = R @ X_object + tvec. Translation uses object_points' units.
         """
-        # Ensure that object_points and image_points are in the correct shape
         object_points = np.asarray(object_points, dtype=np.float32).reshape(-1, 3)
         image_points = np.asarray(image_points, dtype=np.float32).reshape(-1, 2)
 
-        # Use solvePnP to estimate the pose
-        success, rvec, tvec = cv2.solvePnP(object_points, image_points, self.camera_matrix, self.dist_coeffs)
+        success, rvec, tvec = cv2.solvePnP(
+            object_points, image_points, self.camera_matrix, self.dist_coeffs
+        )
 
         if not success:
             raise ValueError("Could not estimate camera motion.")
@@ -66,10 +70,8 @@ class CameraMotion:
     def relative_camera_motion(initial_pose, current_pose):
         """Return the current camera pose expressed in initial-camera axes.
 
-        Both poses are (rvec, tvec) for the SAME stationary marker. The returned
-        4x4 matrix maps current-camera coordinates to initial-camera coordinates.
-        Its translation is camera displacement from the initial position; its
-        rotation columns are the current camera axes in initial-camera axes.
+        Both poses describe the same stationary marker. The returned 4x4 matrix
+        maps current-camera coordinates to initial-camera coordinates.
         """
         rvec0, tvec0 = initial_pose
         rvec, tvec = current_pose
@@ -89,6 +91,58 @@ class CameraMotion:
         with np.load(filename) as calibration:
             return cls(calibration["camera_matrix"], calibration["dist_coeffs"])
 
+    @staticmethod
+    def _make_detector(dictionary):
+        parameters = cv2.aruco.DetectorParameters()
+        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        return cv2.aruco.ArucoDetector(
+            cv2.aruco.getPredefinedDictionary(dictionary), parameters
+        )
+
+    def track_image_sequence(self, image_paths, image_size, marker_id, dictionary):
+        """Return positions in marker-side units and an annotated first-frame crop.
+
+        Photos are sorted by filename. The stationary marker defines the pose
+        reference, and displacements are expressed in the first camera's axes.
+        """
+        detector = self._make_detector(dictionary)
+        records = []
+
+        for frame, path in enumerate(sorted(map(Path, image_paths))):
+            image = cv2.imread(str(path))
+            if image is None or image.shape[:2][::-1] != image_size:
+                raise ValueError(f"Unable to read photo at the calibrated resolution: {path}")
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            corners, ids, _ = detector.detectMarkers(gray)
+            matches = np.flatnonzero(ids.ravel() == marker_id) if ids is not None else ()
+            if len(matches) != 1:
+                raise ValueError(f"Expected one marker ID {marker_id} in {path.name}")
+
+            points = corners[matches[0]]
+            pose = self.estimate_marker_pose(points, marker_length=1.0)
+            if frame == 0:
+                initial_pose = pose
+                cv2.aruco.drawDetectedMarkers(image, corners, ids)
+                cv2.drawFrameAxes(image, self.camera_matrix, self.dist_coeffs, *pose, 0.5, 7)
+                first_detail = self._marker_detail(image, points)
+
+            transform = self.relative_camera_motion(initial_pose, pose)
+            records.append((path.name, *transform[:3, 3]))
+
+        if not records:
+            raise ValueError("No motion photos found.")
+        results = pd.DataFrame(records, columns=["photo", "dx", "dy", "dz"])
+        results.index.name = "frame"
+        return results, first_detail
+
+    @staticmethod
+    def _marker_detail(image, corners):
+        points = corners.reshape(4, 2)
+        left, top = np.floor(points.min(axis=0)).astype(int)
+        right, bottom = np.ceil(points.max(axis=0)).astype(int)
+        pad = max(right - left, bottom - top)
+        return image[max(0, top - pad):bottom + pad, max(0, left - pad):right + pad]
+
     def track_motion(self, source, marker_length_m, marker_id=42,
                      show_preview=True, max_frames=1800,
                      dictionary=cv2.aruco.DICT_6X6_250):
@@ -103,11 +157,7 @@ class CameraMotion:
             raise ValueError("Set marker_length_m to the measured black-square side in meters.")
         if not isinstance(max_frames, int) or max_frames <= 0:
             raise ValueError("max_frames must be a positive integer.")
-        parameters = cv2.aruco.DetectorParameters()
-        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        detector = cv2.aruco.ArucoDetector(
-            cv2.aruco.getPredefinedDictionary(dictionary), parameters
-        )
+        detector = self._make_detector(dictionary)
         capture = cv2.VideoCapture(source)
         if not capture.isOpened():
             capture.release()

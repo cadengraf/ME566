@@ -61,7 +61,7 @@ class Reconstruction3D:
         return cv2.undistortPoints(pixels, self.camera_matrix, self.dist_coeffs).reshape(-1, 2)
 
     def prepare_tracks(self, tracks):
-        """Join views by point ID; never associate rows by their row number."""
+        """Match the observations in two frames by point ID."""
         data = pd.read_csv(tracks) if isinstance(tracks, (str, Path)) else tracks.copy()
         required = {"frame", "point_id", "tracked", "x_px", "y_px"}
         if not required.issubset(data.columns):
@@ -176,32 +176,20 @@ class Reconstruction3D:
         if frame1 == frame2:
             raise ValueError("Select two different frames.")
         self.prepare_tracks(tracks)
-        ids, a, b = self.get_correspondences(frame1, frame2)
-        second, pose_inliers = self.estimate_relative_pose(a, b, max_error_px)
-        first = np.c_[np.eye(3), np.zeros(3)]
-        xyz = self.triangulate_points(first, second, a, b)
-        e1, z1 = self.reprojection_errors(xyz, first, a)
-        e2, z2 = self.reprojection_errors(xyz, second, b)
-        angles = self._ray_angle(first, second, a, b)
-        keep = (pose_inliers & np.isfinite(xyz).all(axis=1) & (z1 > 0) & (z2 > 0)
-                & (e1 <= max_error_px) & (e2 <= max_error_px) & (angles >= min_angle_deg))
-        if keep.sum() < 8:
-            raise ValueError(f"Only {keep.sum()} reliable triangulated points. Try another pair or calibration.")
-        table = pd.DataFrame(xyz[keep], columns=["x", "y", "z"])
-        table.insert(0, "point_id", ids[keep])
-        table["views"] = 2
-        table["mean_error_px"] = (e1[keep]+e2[keep])/2
-        table["ray_angle_deg"] = angles[keep]
-        result = dict(points=table, poses={int(frame1): first, int(frame2): second},
-                      seed_frames=(int(frame1), int(frame2)), shared_tracks=len(ids),
-                      camera_source=self.camera_source, scale="arbitrary; seed baseline=1")
+        result = self._triangulate_seed(
+            int(frame1), int(frame2), max_error_px, min_angle_deg
+        )
         self.two_view = result
-        print(f"Frames {frame1}/{frame2}: {len(ids)} shared tracks -> {len(table)} 3D points; "
-              f"median reprojection error {table.mean_error_px.median():.3f} px.")
+        point_count = len(result["points"])
+        median_error = result["points"]["mean_error_px"].median()
+        print(
+            f"Frames {frame1}/{frame2}: {result['shared_tracks']} shared tracks "
+            f"-> {point_count} 3D points; median reprojection error {median_error:.3f} px."
+        )
         return result
 
-    def estimate_camera_pose(self, frame, landmarks, max_error_px=2.0):
-        """PnP registers a frame in an EXISTING map scale using 3D-to-2D matches."""
+    def estimate_camera_pose(self, frame, landmarks, max_error_px=2.0, min_inlier_fraction=.5):
+        """Register a frame in the current map using 3D-to-2D matches."""
         rows = self.frames.get(frame)
         if rows is None:
             return None
@@ -216,7 +204,8 @@ class Reconstruction3D:
             reprojectionError=max_error_px/self.focal_scale, confidence=.999,
             flags=cv2.SOLVEPNP_EPNP,
         )
-        if not success or inliers is None or len(inliers) < max(6, int(np.ceil(len(ids)*.5))):
+        minimum = max(6, int(np.ceil(len(ids) * min_inlier_fraction)))
+        if not success or inliers is None or len(inliers) < minimum:
             return None
         selected = inliers.ravel()
         rvec, tvec = cv2.solvePnPRefineLM(xyz[selected], uv[selected], np.eye(3), None, rvec, tvec)
@@ -243,32 +232,32 @@ class Reconstruction3D:
             if len(frames) < 2:
                 return None
             normals = obs.loc[frames, ["nx", "ny"]].to_numpy()
-            rays = np.array([poses[f][:, :3].T @ np.r_[p, 1.] for f, p in zip(frames, normals)])
+            projections = np.stack([poses[f] for f in frames])
+            rays = np.einsum("ni,nij->nj", np.c_[normals, np.ones(len(frames))],
+                             projections[:, :, :3])
             rays /= np.linalg.norm(rays, axis=1, keepdims=True)
             max_angle = np.degrees(np.arccos(np.clip((rays @ rays.T).min(), -1, 1)))
             if max_angle < min_angle_deg:
                 return None
-            equations = []
-            for f, (x, y) in zip(frames, normals):
-                P = poses[f]
-                equations.extend([x*P[2]-P[0], y*P[2]-P[1]])
-            _, _, vt = np.linalg.svd(np.asarray(equations), full_matrices=False)
+            equations = normals[:, :, None] * projections[:, 2:3] - projections[:, :2]
+            _, _, vt = np.linalg.svd(equations.reshape(-1, 4), full_matrices=False)
             h = vt[-1]
             if abs(h[3]) < 1e-12:
                 return None
             xyz = h[:3]/h[3]
-            errors, positive = [], []
-            for f, p in zip(frames, normals):
-                e, z = self.reprojection_errors(xyz, poses[f], p)
-                errors.append(e[0]); positive.append(z[0] > 0)
-            errors = np.asarray(errors)
-            good = np.isfinite(errors) & np.asarray(positive) & (errors <= max_error_px)
+            camera = projections[:, :, :3] @ xyz + projections[:, :, 3]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                projected = camera[:, :2] / camera[:, 2, None]
+            delta = (projected - normals) @ self.camera_matrix[:2, :2].T
+            errors = np.linalg.norm(delta, axis=1)
+            good = np.isfinite(errors) & (camera[:, 2] > 0) & (errors <= max_error_px)
             if good.all():
                 return xyz, len(frames), float(errors.mean()), float(max_angle)
             frames = [f for f, keep in zip(frames, good) if keep]
         return None
 
-    def _grow_component(self, seed, allowed_frames, max_error_px, min_angle_deg):
+    def _grow_component(self, seed, allowed_frames, max_error_px, min_angle_deg,
+                        min_inlier_fraction=.5):
         poses = {f: p.copy() for f, p in seed["poses"].items()}
         landmarks = {int(r.point_id): np.array([r.x, r.y, r.z]) for r in seed["points"].itertuples()}
         # Work outward from the seed in both directions, retrying rejected views
@@ -278,7 +267,7 @@ class Reconstruction3D:
             pending = sorted(set(allowed_frames)-set(poses),
                              key=lambda f: min(abs(f-g) for g in poses))
             for frame in pending:
-                pose = self.estimate_camera_pose(frame, landmarks, max_error_px)
+                pose = self.estimate_camera_pose(frame, landmarks, max_error_px, min_inlier_fraction)
                 if pose is None:
                     continue
                 poses[frame] = pose
@@ -304,8 +293,9 @@ class Reconstruction3D:
                     camera_source=self.camera_source, scale=seed["scale"])
 
     def reconstruct_video(self, tracks, seed_result=None, max_error_px=2.0,
-                          min_angle_deg=1.0, max_components=30):
-        """Attempt every video frame, preserving separate maps across track gaps.
+                          min_angle_deg=1.0, max_components=30,
+                          seed_gaps=(15, 10, 20, 30, 5), min_inlier_fraction=.5):
+        """Attempt every frame in the tracks, preserving separate maps across gaps.
 
         Camera poses are registered by PnP in each component's common scale.
         Disconnected components have independent coordinate frames AND scales.
@@ -324,28 +314,27 @@ class Reconstruction3D:
                 seed = original_pair
             else:
                 seed = None
-                for a in sorted(remaining):
-                    if a in rejected_seeds:
+                for first_frame in sorted(remaining):
+                    if first_frame in rejected_seeds:
                         continue
-                    for gap in (15, 10, 20, 30, 5):
-                        b = a+gap
-                        if b not in remaining:
+                    for gap in seed_gaps:
+                        second_frame = first_frame + gap
+                        if second_frame not in remaining:
                             continue
                         try:
-                            ids, p, q = self.get_correspondences(a, b)
-                            if len(ids) < 8:
-                                continue
-                            # Silence detailed pair summaries for exploratory seeds.
-                            seed = self._seed_without_print(a, b, max_error_px, min_angle_deg)
+                            seed = self._triangulate_seed(
+                                first_frame, second_frame, max_error_px, min_angle_deg
+                            )
                             break
                         except (ValueError, cv2.error):
                             continue
                     if seed is not None:
                         break
-                    rejected_seeds.add(a)
+                    rejected_seeds.add(first_frame)
                 if seed is None:
                     break
-            component = self._grow_component(seed, remaining, max_error_px, min_angle_deg)
+            component = self._grow_component(seed, remaining, max_error_px, min_angle_deg,
+                                             min_inlier_fraction)
             component["component"] = len(components)
             components.append(component)
             remaining -= set(component["poses"])
@@ -363,28 +352,46 @@ class Reconstruction3D:
                       camera_source=self.camera_source)
         self.video_result = result
         print(f"Registered {len(lookup)}/{len(self.all_frames)} frames in {len(components)} separate map(s).")
-        print("Maps are sparse, up to scale; separate components are NOT aligned.")
+        print("Each map has its own coordinate system and scale.")
         return result
 
-    def _seed_without_print(self, a, b, error, angle):
-        # Reuse exactly the same seed validation without re-reading all tracks.
-        ids, p, q = self.get_correspondences(a, b)
-        second, mask = self.estimate_relative_pose(p, q, error)
-        first = np.c_[np.eye(3), np.zeros(3)]
-        xyz = self.triangulate_points(first, second, p, q)
-        e1, z1 = self.reprojection_errors(xyz, first, p)
-        e2, z2 = self.reprojection_errors(xyz, second, q)
-        angles = self._ray_angle(first, second, p, q)
-        keep = (mask & np.isfinite(xyz).all(axis=1) & (z1 > 0) & (z2 > 0)
-                & (e1 <= error) & (e2 <= error) & (angles >= angle))
+    def _triangulate_seed(self, first_frame, second_frame, max_error_px, min_angle_deg):
+        ids, first_points, second_points = self.get_correspondences(first_frame, second_frame)
+        second_pose, pose_inliers = self.estimate_relative_pose(
+            first_points, second_points, max_error_px
+        )
+        first_pose = np.c_[np.eye(3), np.zeros(3)]
+        xyz = self.triangulate_points(first_pose, second_pose, first_points, second_points)
+        first_error, first_depth = self.reprojection_errors(xyz, first_pose, first_points)
+        second_error, second_depth = self.reprojection_errors(xyz, second_pose, second_points)
+        angles = self._ray_angle(first_pose, second_pose, first_points, second_points)
+        keep = (
+            pose_inliers
+            & np.isfinite(xyz).all(axis=1)
+            & (first_depth > 0)
+            & (second_depth > 0)
+            & (first_error <= max_error_px)
+            & (second_error <= max_error_px)
+            & (angles >= min_angle_deg)
+        )
         if keep.sum() < 8:
-            raise ValueError("Insufficient seed geometry.")
-        table = pd.DataFrame(xyz[keep], columns=["x", "y", "z"])
-        table.insert(0, "point_id", ids[keep]); table["views"] = 2
-        table["mean_error_px"] = (e1[keep]+e2[keep])/2
-        table["ray_angle_deg"] = angles[keep]
-        return dict(points=table, poses={a: first, b: second}, seed_frames=(a, b),
-                    camera_source=self.camera_source, scale="arbitrary; seed baseline=1")
+            raise ValueError(
+                f"Only {keep.sum()} reliable triangulated points. Try another pair or calibration."
+            )
+
+        points = pd.DataFrame(xyz[keep], columns=["x", "y", "z"])
+        points.insert(0, "point_id", ids[keep])
+        points["views"] = 2
+        points["mean_error_px"] = (first_error[keep] + second_error[keep]) / 2
+        points["ray_angle_deg"] = angles[keep]
+        return {
+            "points": points,
+            "poses": {first_frame: first_pose, second_frame: second_pose},
+            "seed_frames": (first_frame, second_frame),
+            "shared_tracks": len(ids),
+            "camera_source": self.camera_source,
+            "scale": "arbitrary; seed baseline=1",
+        }
 
     def compare_reconstructions(self, two_view, video_result):
         """Compare common IDs in component 0: same origin, axes and seed scale."""
@@ -406,12 +413,16 @@ class Reconstruction3D:
                 eo, zo = self.reprojection_errors(old, multi["poses"][frame], uv)
                 en, zn = self.reprojection_errors(new, multi["poses"][frame], uv)
                 if zo[0] > 0 and zn[0] > 0 and np.isfinite([eo[0], en[0]]).all():
-                    old_errors.append(eo[0]); new_errors.append(en[0])
+                    old_errors.append(eo[0])
+                    new_errors.append(en[0])
             rows.append(dict(point_id=int(i), displacement_arbitrary_units=np.linalg.norm(new-old),
                              registered_observations=len(old_errors),
                              pair_error_same_views_px=np.mean(old_errors) if old_errors else np.nan,
                              multi_error_same_views_px=np.mean(new_errors) if new_errors else np.nan))
-        self.comparison = pd.DataFrame(rows)
+        self.comparison = pd.DataFrame(rows, columns=[
+            "point_id", "displacement_arbitrary_units", "registered_observations",
+            "pair_error_same_views_px", "multi_error_same_views_px",
+        ])
         print(f"Compared {len(rows)} common points in the SAME seed coordinate system.")
         return self.comparison
 
@@ -429,12 +440,15 @@ class Reconstruction3D:
                 ax.imshow(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
                 obs = self.frames[frame].loc[ids]
                 ax.scatter(obs.x_px, obs.y_px, s=15, c=ids, cmap="tab20")
-                ax.set_title(f"Frame {frame}"); ax.axis("off")
-            plt.tight_layout(); plt.show()
+                ax.set_title(f"Frame {frame}")
+                ax.axis("off")
+            plt.tight_layout()
+            plt.show()
         finally:
-            capture.release(); plt.close(fig)
+            capture.release()
+            plt.close(fig)
 
-    def colorize_points(self, result, video_path):
+    def colorize_points(self, result, video_path, frame_transform=None):
         """Sample each landmark's actual RGB color from a registered observation."""
         maps = result.get("components", [result])
         requests = {}
@@ -451,11 +465,19 @@ class Reconstruction3D:
         try:
             if not capture.isOpened():
                 raise ValueError(f"Cannot open color source: {video_path}")
+            next_frame = 0
             for frame, items in sorted(requests.items()):
-                capture.set(cv2.CAP_PROP_POS_FRAMES, frame)
+                if frame - next_frame > 48:
+                    capture.set(cv2.CAP_PROP_POS_FRAMES, frame)
+                else:
+                    for _ in range(frame - next_frame):
+                        capture.grab()
                 ok, image = capture.read()
                 if not ok:
                     raise ValueError(f"Cannot read color source frame {frame}.")
+                next_frame = frame + 1
+                if frame_transform is not None:
+                    image = frame_transform(image)
                 for table, row_index, (x, y) in items:
                     x = int(np.clip(round(x), 0, image.shape[1]-1))
                     y = int(np.clip(round(y), 0, image.shape[0]-1))
@@ -547,7 +569,9 @@ class Reconstruction3D:
         ax.bar(["Two view", "Multi-view"],
                [comparison.pair_error_same_views_px.median(), comparison.multi_error_same_views_px.median()])
         ax.set(title="Median per-point mean error\non identical registered observations", ylabel="Pixels")
-        plt.tight_layout(); plt.show(); plt.close(fig)
+        plt.tight_layout()
+        plt.show()
+        plt.close(fig)
         print("These are fitting errors on reused observations, not independent accuracy measurements.")
         return comparison
 

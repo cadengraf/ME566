@@ -1,8 +1,9 @@
 """Match Shi-Tomasi corners and estimate image-to-image homographies."""
+
 import cv2
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
 
 class FeatureMatching:
@@ -31,7 +32,11 @@ class FeatureMatching:
 
         self.source_keypoints, source_descriptors = features[0]
         self.destination_keypoints, destination_descriptors = features[1]
-        if source_descriptors is None or destination_descriptors is None or len(destination_descriptors) < 2:
+        if (
+            source_descriptors is None
+            or destination_descriptors is None
+            or len(destination_descriptors) < 2
+        ):
             raise ValueError("Not enough descriptors to match the images.")
         descriptor_matcher = cv2.BFMatcher(cv2.NORM_L2)
         candidates = descriptor_matcher.knnMatch(source_descriptors, destination_descriptors, k=2)
@@ -55,7 +60,12 @@ class FeatureMatching:
         homography, mask = cv2.findHomography(
             self.source_points, self.destination_points, cv2.RANSAC, ransac_threshold,
         )
-        if homography is None or mask is None or not np.isfinite(homography).all() or np.linalg.matrix_rank(homography) < 3:
+        if (
+            homography is None
+            or mask is None
+            or not np.isfinite(homography).all()
+            or np.linalg.matrix_rank(homography) < 3
+        ):
             raise ValueError("Could not estimate a valid homography.")
         self.inlier_mask = mask.ravel().astype(bool)
         if self.inlier_mask.sum() < 4:
@@ -89,7 +99,8 @@ def normalize_homography(homography):
 def match_image_sequence(images, image_names=None, max_dimension=1200):
     """Match neighbors and compose transforms into the middle image's frame.
 
-    Returned matrices and errors use resized-image coordinates.
+    Matrices and errors use resized-image coordinates except for the matrices
+    explicitly returned in original-image coordinates.
     """
     if len(images) < 2:
         raise ValueError("At least two images are required.")
@@ -103,7 +114,13 @@ def match_image_sequence(images, image_names=None, max_dimension=1200):
         scale = min(1.0, max_dimension / max(height, width))
         size = (round(width * scale), round(height * scale))
         working_images.append(cv2.resize(image, size, interpolation=cv2.INTER_AREA))
-        resize_matrices.append(np.diag([size[0] / width, size[1] / height, 1.0]))
+        sx, sy = size[0] / width, size[1] / height
+        # Map pixel centers between the original and resized grids.
+        resize_matrices.append(np.array([
+            [sx, 0, (sx - 1) / 2],
+            [0, sy, (sy - 1) / 2],
+            [0, 0, 1.0],
+        ]))
 
     cv2.setRNGSeed(566)
     image_pairs = []
@@ -147,11 +164,41 @@ def match_image_sequence(images, image_names=None, max_dimension=1200):
         "image_pairs": image_pairs,
         "image_names": names,
         "reference_name": names[reference_index],
+        "reference_index": reference_index,
         "summary": pd.DataFrame(summary_rows).round(3),
         "homographies_to_reference": homographies_to_reference,
         "homographies_from_reference": homographies_from_reference,
         "original_homographies_to_reference": original_homographies,
     }
+
+
+def check_reference_matches(results, image_indices):
+    """Score existing chains against directly matched points from unused image pairs."""
+    reference = results["reference_index"]
+    pairs = results["image_pairs"]
+    images = [pair.source_image for pair in pairs] + [pairs[-1].destination_image]
+    names = results["image_names"]
+    rows = []
+    for index in image_indices:
+        if not 0 <= index < len(images) or abs(index - reference) < 2:
+            raise ValueError("Choose a valid image at least two steps from the reference.")
+        matcher = FeatureMatching(images[index], images[reference])
+        matcher.find_homography()
+        inliers = matcher.inlier_mask
+        source = matcher.source_points[inliers]
+        target = matcher.destination_points[inliers]
+        chain = results["homographies_to_reference"][index]
+        errors = np.linalg.norm(cv2.perspectiveTransform(source, chain) - target, axis=2)
+        rows.append({
+            "image": names[index],
+            "reference": names[reference],
+            "chain length": abs(index - reference),
+            "direct inliers": int(inliers.sum()),
+            "direct fit median (px)": np.median(matcher.reprojection_errors[inliers]),
+            "chain median (px)": np.median(errors),
+            "chain 90th percentile (px)": np.percentile(errors, 90),
+        })
+    return pd.DataFrame(rows).round(2)
 
 
 def show_matched_images(results, max_matches=40):

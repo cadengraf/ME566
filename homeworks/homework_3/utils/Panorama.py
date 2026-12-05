@@ -1,4 +1,5 @@
 """Canvas bounds, homography warping, and feather blending for homework 3."""
+
 from itertools import combinations
 from pathlib import Path
 
@@ -49,9 +50,9 @@ class Panorama:
             [0., 1., -self.min_coordinates[1]],
             [0., 0., 1.],
         ])
-        self.canvas_homographies = []
-        for homography in self.homographies:
-            self.canvas_homographies.append(self.canvas_translation @ homography)
+        self.canvas_homographies = [
+            self.canvas_translation @ homography for homography in self.homographies
+        ]
 
     def get_image_corners(self, image):
         height, width = image.shape[:2]
